@@ -1,0 +1,4 @@
+# Keep scan outputs and the saved image out of the build context.
+reports/
+*.tar
+__pycache__/

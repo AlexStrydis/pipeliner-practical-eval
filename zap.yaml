@@ -1,0 +1,34 @@
+# ZAP Automation Framework plan: baseline scan with passive rules only. Jobs: spider (time limit),
+# passiveScan-wait, report (sarif-json). There is no exitStatus job (gate): ZAP has no critical
+# risk level.
+# Run inside the ZAP image with the workspace mounted at /zap/wrk:
+#   zap.sh -cmd -autorun /zap/wrk/zap.yaml
+# The target is the app container started with --name app on the user-defined network appnet.
+# The report job appends ".json" (the sarif-json template extension) when the name lacks it, so
+# reportFile "dast.sarif" is written as reports/dast.sarif.json (ReportJob.java).
+env:
+  contexts:
+    - name: sample-app
+      urls:
+        - http://app:5000
+      includePaths:
+        - "http://app:5000.*"
+  parameters:
+    failOnError: true
+    failOnWarning: false
+    progressToStdout: true
+jobs:
+  - type: spider
+    parameters:
+      context: sample-app
+      url: http://app:5000
+      maxDuration: 1            # minutes
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 5            # minutes
+  - type: report
+    parameters:
+      template: sarif-json
+      reportDir: /zap/wrk/reports
+      reportFile: dast.sarif
+      reportTitle: ZAP baseline
