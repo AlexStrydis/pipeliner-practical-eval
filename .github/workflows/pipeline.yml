@@ -1,0 +1,173 @@
+name: pipeliner
+on:
+  push:
+  pull_request:
+permissions: {}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          docker run --rm -v "$PWD:/src" -w /src node:24.24.0-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 sh -c 'npm install'
+  test:
+    runs-on: ubuntu-latest
+    needs: [build]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          docker run --rm -v "$PWD:/src" -w /src node:24.24.0-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 sh -c 'npm install && npm test'
+  sast:
+    runs-on: ubuntu-latest
+    needs: [test]
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir -p reports && rm -f reports/sast.sarif && chmod a+w reports
+      - run: |
+          docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40 semgrep scan --config p/javascript --metrics=off --exclude=/reports --sarif-output=reports/sast.sarif
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: sarif-sast
+          path: reports/sast.sarif
+      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        if: ${{ !cancelled() }}
+        continue-on-error: true  # only this upload may fail, the job still stops
+        with:
+          sarif_file: reports/sast.sarif
+          category: sast
+  sca:
+    runs-on: ubuntu-latest
+    needs: [sast]
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir -p reports && rm -f reports/sca.sarif && chmod a+w reports
+      - run: |
+          docker run --rm -v "$PWD:/src" -w /src -v trivy-cache:/root/.cache/ aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 fs --scanners vuln --format sarif -o reports/sca.sarif .
+      - run: |
+          docker run --rm -v "$PWD:/src" -w /src -v trivy-cache:/root/.cache/ aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 fs --skip-db-update --exit-code 3 --severity CRITICAL --scanners vuln .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: sarif-sca
+          path: reports/sca.sarif
+      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        if: ${{ !cancelled() }}
+        continue-on-error: true  # only this upload may fail, the job still stops
+        with:
+          sarif_file: reports/sca.sarif
+          category: sca
+  secret-detection:
+    runs-on: ubuntu-latest
+    needs: [sca]
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir -p reports && rm -f reports/secret-detection.sarif && chmod a+w reports
+      - run: |
+          docker run --rm -v "$PWD:/src" -w /src -e GITLEAKS_CONFIG_TOML="$(echo 'extend = {useDefault = true}'; echo 'allowlists = [{paths = ["^reports/"]}]')" zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f dir . --report-format sarif --report-path reports/secret-detection.sarif --redact --exit-code 0
+      - run: |
+          docker run --rm -v "$PWD:/src" -w /src -e GITLEAKS_CONFIG_TOML="$(echo 'extend = {useDefault = true}'; echo 'allowlists = [{paths = ["^reports/"]}]')" zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f dir . --redact --exit-code 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: sarif-secret-detection
+          path: reports/secret-detection.sarif
+      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        if: ${{ !cancelled() }}
+        continue-on-error: true  # only this upload may fail, the job still stops
+        with:
+          sarif_file: reports/secret-detection.sarif
+          category: secret-detection
+  container-scan:
+    runs-on: ubuntu-latest
+    needs: [secret-detection]
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir -p reports && rm -f reports/container-scan.sarif && chmod a+w reports
+      - run: |
+          docker build -t app:ci . && docker save app:ci -o app.tar
+      - run: |
+          docker run --rm -v "$PWD:/src" -w /src -v trivy-cache:/root/.cache/ aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 image --scanners vuln --input app.tar --format sarif -o reports/container-scan.sarif
+      - run: |
+          docker run --rm -v "$PWD:/src" -w /src -v trivy-cache:/root/.cache/ aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 image --skip-db-update --exit-code 3 --severity CRITICAL --scanners vuln --input app.tar
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: sarif-container-scan
+          path: reports/container-scan.sarif
+      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        if: ${{ !cancelled() }}
+        continue-on-error: true  # only this upload may fail, the job still stops
+        with:
+          sarif_file: reports/container-scan.sarif
+          category: container-scan
+  dast:
+    runs-on: ubuntu-latest
+    needs: [container-scan]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir -p reports && rm -f reports/dast.sarif.json && chmod a+w reports
+      - run: |
+          docker build -t app:ci .
+      - run: |
+          docker rm -f app app-check zap-scan
+      - run: |
+          docker network inspect appnet >/dev/null 2>&1 || docker network create appnet
+      - run: |
+          docker run -d --name app --network appnet app:ci
+      - run: |
+          docker run --rm --name app-check --network appnet ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c curl -sS -o /dev/null --max-time 5 --retry 60 --retry-delay 2 --retry-all-errors --retry-max-time 120 http://app:3000/
+      - run: |
+          echo '{"env":{"contexts":[{"name":"app","urls":["http://app:3000"],"includePaths":["http://app:3000.*"]}],"parameters":{"failOnError":true,"failOnWarning":false,"progressToStdout":true}},"jobs":[{"type":"spider","parameters":{"context":"app","url":"http://app:3000","maxDuration":1}},{"type":"passiveScan-wait","parameters":{"maxDuration":5}},{"type":"report","parameters":{"template":"sarif-json","reportDir":"/zap/wrk/reports","reportFile":"dast.sarif.json","reportTitle":"ZAP baseline"}}]}' > reports/zap-plan.yaml && docker run --rm --name zap-scan --network appnet -v "$PWD:/zap/wrk" ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c zap.sh -cmd -autorun /zap/wrk/reports/zap-plan.yaml
+      - if: ${{ always() }}
+        run: |
+          docker rm -f app app-check zap-scan
+      - if: ${{ always() }}
+        run: |
+          docker network rm -f appnet
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: sarif-dast
+          path: reports/dast.sarif.json

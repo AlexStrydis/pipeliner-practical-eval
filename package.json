@@ -1,0 +1,13 @@
+{
+  "name": "parcel-tracker",
+  "version": "2.1.0",
+  "private": true,
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "mocha"
+  },
+  "engines": { "node": "24" },
+  "dependencies": { "express": "^5.1.0" },
+  "devDependencies": { "mocha": "^11.7.0", "supertest": "^7.1.0" }
+}
