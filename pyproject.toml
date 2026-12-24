@@ -1,0 +1,21 @@
+[tool.poetry]
+name = "reading-list"
+version = "0.4.0"
+description = "Books that a reader wants to read"
+authors = ["Reading List <books@example.org>"]
+package-mode = false
+
+[tool.poetry.dependencies]
+python = "^3.12"
+flask = "^3.1"
+gunicorn = "^23.0"
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.4"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+[build-system]
+requires = ["poetry-core>=2.0"]
+build-backend = "poetry.core.masonry.api"
